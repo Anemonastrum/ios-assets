@@ -13,3 +13,7 @@ Final: fixed unreadable filesystem scans now raise and lstat classifications exc
 Final: minor (deferred): classify catalog export manifest states beyond current per-catalog exit codes/logs.
 Final: minor (deferred): orchestration fixtures for catalog command failure and draft upload ordering; helper and review-boundary regressions pass.
 Final verification: main ref and scripts/tests/workflow readback match exact verified snapshot 18358a6cd9938726589a3d8ca2c342d58044c268. No local checkout or firmware processing. No releases published.
+
+Guide-based extraction follow-up: documented ipsw ranged extraction supersedes earlier unencrypted-only design ruling. Ordinary decryption using published keys is supported; no cryptanalysis added.
+Verified extraction/release: run 52264146818 at f721e1d4f26c70bdfd985c95bf0df3889642afb6 succeeded. iPhone12,5 iOS 27.3 build 24C69; 1,911 exported images, 11 sounds; 4 partial catalogs disclosed. Eight release assets verified against SHA-256 before publication. Release: https://github.com/Anemonastrum/ios-assets/releases/tag/iPhone12-5-iOS-27.3-24C69-52264146818-1
+Fresh reviewer: guide/ranged delta 0d2ac65..289fbb6 has no Important findings. Decoder-copy compatibility review still pending. Draft ID 500609083 from failed upload-validation run retained unpublished; not delivery.
