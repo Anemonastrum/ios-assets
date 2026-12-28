@@ -35,3 +35,11 @@ Apple assets retain Apple's rights; repository does not grant redistribution rig
 Python standard library; macOS `hdiutil`; [blacktop/ipsw](https://github.com/blacktop/ipsw) v3.1.764 (MIT, used as external tool); runner-provided `gh`. Tool archives pinned by SHA-256 in script. No external source code copied.
 
 Checks run on Actions: `python3 -m unittest discover -s tests -v`.
+
+## Broad icon coverage
+
+Extraction also scans filesystem-resident system apps, all System/Library asset catalogs and symbol stores, and Settings/status-bar/Control-Center UI resource families. Non-musical audio remains narrowly allowlisted; app audio and executables excluded.
+
+New category archives: `SettingsIcons.zip`, `SystemAppIcons.zip`, `StatusBarIcons.zip`, `ControlCenterIcons.zip`, `SharedIcons.zip`. Each contains `originals/` and `exports/`, preserving source paths. Categories are source-based candidates, not semantically verified runtime icon sets; shared glyph resources in SharedIcons may be needed by multiple areas. Full source-group resource archives and combined Icons.zip remain available.
+
+`coverage.json` lists source bundles, original/export image counts and partial catalog failures per category. `complete: false` is intentional: dynamically rendered icons, some SF Symbols, App Store-delivered default apps and unsupported renditions cannot be guaranteed present/exportable from IPSW. App catalogs can contain more than default launcher icons; variants preserve decoder-generated names and paths.

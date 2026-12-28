@@ -399,6 +399,7 @@ jobs:
             ${{ runner.temp }}/ios-assets/metadata/**
             ${{ runner.temp }}/ios-assets/release/provenance.json
             ${{ runner.temp }}/ios-assets/release/manifest.json
+            ${{ runner.temp }}/ios-assets/release/coverage.json
             ${{ runner.temp }}/ios-assets/icons/**/export.log
             ${{ runner.temp }}/ios-assets/icons/**/manifest.json
           if-no-files-found: ignore

@@ -5,10 +5,12 @@ import pathlib
 import re
 import urllib.parse
 
-RESOURCE_EXT = {'.car','.png','.jpg','.jpeg','.pdf','.svg','.heic','.heif','.webp','.tiff','.tif','.icns','.strings','.stringsdict','.plist','.loctable'}
+RESOURCE_EXT = {'.symbols','.glyphs','.iconset','.svgz','.jp2','.car','.png','.jpg','.jpeg','.pdf','.svg','.heic','.heif','.webp','.tiff','.tif','.icns','.strings','.stringsdict','.plist','.loctable'}
 SOUNDS = {'lock','unlock','photoShutter','Tock','key_press_click','key_press_delete','key_press_modifier',
           'keyboard_press','keyboard_press_clear','keyboard_press_delete','keyboard_press_normal','begin_record','end_record'}
 GROUPS = ('UIKit','SpringBoard','Preferences','Sounds')
+ICON_CATEGORIES = ('SettingsIcons','SystemAppIcons','StatusBarIcons','ControlCenterIcons','SharedIcons')
+IMAGE_EXT = {'.png','.jpg','.jpeg','.webp','.tiff','.tif','.heic','.heif','.pdf','.svg','.svgz','.jp2','.icns'}
 
 def resolve(version, rows):
     matches = [r for r in rows if version == 'latest' or r['version'] == version]
@@ -22,6 +24,18 @@ def validate_url(url):
     if p.scheme != 'https' or p.username or p.password or p.port not in (None,443) or not (host.endswith('.cdn-apple.com') or host in {'appldnld.apple.com','secure-appldnld.apple.com'}):
         raise ValueError('Firmware URL must use an approved Apple HTTPS host')
 
+def icon_categories(path):
+    p=pathlib.PurePosixPath(path)
+    if p.is_absolute() or '..' in p.parts or p.suffix.lower() not in RESOURCE_EXT: return ()
+    text=p.as_posix().lower(); parts=p.parts; categories=[]
+    if any(k in text for k in ('preferences','preferencebundles','preferenceloader','settings')): categories.append('SettingsIcons')
+    if any(part.endswith('.app') for part in parts): categories.append('SystemAppIcons')
+    if any(k in text for k in ('statusbar','springboard','springboardui','springboardfoundation')): categories.append('StatusBarIcons')
+    if any(k in text for k in ('controlcenter','control-center','controlcent','ccui','ccsupport','springboard')): categories.append('ControlCenterIcons')
+    if any(k in text for k in ('uikit','coreglyph','sfsymbol','sf-symbol','sfpro','symbol','glyph')): categories.append('SharedIcons')
+    if not categories: categories.append('SharedIcons')
+    return tuple(categories)
+
 def group(path):
     p=pathlib.PurePosixPath(path)
     if p.is_absolute() or '..' in p.parts: return None
@@ -29,9 +43,12 @@ def group(path):
         return 'Sounds' if p.suffix.lower() in {'.caf','.aif','.aiff','.wav'} and p.stem in SOUNDS else None
     if p.suffix.lower() not in RESOURCE_EXT: return None
     if 'SpringBoard.app' in p.parts: return 'SpringBoard'
-    if 'Preferences.app' in p.parts or 'PreferenceBundles' in p.parts or 'PreferenceLoader' in p.parts or 'Preferences.framework' in p.parts: return 'Preferences'
+    if 'SettingsIcons' in icon_categories(path): return 'Preferences'
     if any(part in {'UIKit.framework','UIKitCore.framework','UIKitServices.framework','UIKitArtwork.bundle','UIKitCoreArtwork.bundle'} for part in p.parts): return 'UIKit'
-    return None
+    if any(part.endswith('.app') for part in p.parts): return 'SystemApps'
+    if 'ControlCenterIcons' in icon_categories(path): return 'ControlCenter'
+    if 'StatusBarIcons' in icon_categories(path): return 'StatusBar'
+    return 'Shared'
 
 def files(root):
     import stat
@@ -202,16 +219,19 @@ def collect(root, output, counts):
         capacity(output,p.stat().st_size)
         shutil.copyfile(p,target)
         if digest(target)!=source_hash: raise ValueError('Copy hash mismatch')
-        counts[g]+=1
+        counts[g]=counts.get(g,0)+1
 
 
 def ranged_pattern():
     extensions='|'.join(re.escape(e[1:]) for e in sorted(RESOURCE_EXT))
-    ui=(r'Applications/Preferences[.]app/'
-        r'|System/Library/(?:CoreServices/SpringBoard[.]app|PreferenceBundles|PreferenceLoader|'
-        r'(?:PrivateFrameworks|Frameworks)/(?:UIKit|UIKitCore|UIKitServices|Preferences)[.]framework)/')
+    # Fetch all system app UI resources, named UI families, all library catalogs/symbol stores.
+    ui=(r'Applications/[^/]+[.]app/'
+        r'|System/Applications/[^/]+[.]app/'
+        r'|System/Library/(?:CoreServices/[^/]+[.]app|PreferenceBundles|PreferenceLoader|ControlCenter|StatusBar)/'
+        r'|System/Library/(?:PrivateFrameworks|Frameworks|CoreServices)/[^/]*(?:Preferences|Settings|UIKit|SpringBoard|StatusBar|ControlCenter|ControlCentre|CCUI|CCSupport|CoreGlyph|SFSymbol|Symbol)[^/]*/')
     sounds='|'.join(re.escape(n) for n in sorted(SOUNDS))
     return (r'^/(?:System/Library/CoreServices/SystemVersion[.]plist|(?:'+ui+r').*[.](?:'+extensions+r')'
+            r'|System/Library/.*[.](?:car|symbols|glyphs)'
             r'|System/Library/Audio/UISounds/(?:[^/]+/)*(?:'+sounds+r')[.](?:caf|aif|aiff|wav))$')
 
 def ranged_resources(tool,device,firmware,work,raw,counts):
@@ -250,6 +270,33 @@ def decoder_catalog(source,target):
             elif a+b>size: raise ValueError('CAR block bounds invalid')
     return changed
 
+
+def icon_bundles(raw,icons,output,inventory,reports):
+    """Category membership is source-based, not a claim of runtime completeness."""
+    import tempfile
+    coverage={}
+    for category in ICON_CATEGORIES:
+        with tempfile.TemporaryDirectory(dir=output.parent) as temporary:
+            root=pathlib.Path(temporary); rows=[]; bundles=set(); image_count=0; original_count=0
+            for source,label in [(raw,'originals'),(icons,'exports')]:
+                for p in files(source):
+                    relative=p.relative_to(source).as_posix()
+                    if category not in icon_categories(relative): continue
+                    destination=root/label/relative; destination.parent.mkdir(parents=True,exist_ok=True)
+                    os.link(p,destination)
+                    if label=='originals':
+                        original_count+=1
+                        parts=pathlib.PurePosixPath(relative).parts
+                        for n,part in enumerate(parts):
+                            if part.endswith(('.app','.bundle','.framework')): bundles.add('/'.join(parts[:n+1]))
+                    if p.suffix.lower() in IMAGE_EXT: image_count+=1
+            failures=[r['catalog'] for r in reports if r['exit_code'] and category in icon_categories(r['catalog'])]
+            inventory[category]=archive(root,output/(category+'.zip'))
+            coverage[category]={'original_files':original_count,'exported_images':sum(p.suffix.lower() in IMAGE_EXT and 'exports' in p.relative_to(root).parts[:1] for p in files(root)),
+                                'image_files_including_originals':image_count,'bundles':sorted(bundles),'failed_catalogs':failures,'complete':False,
+                                'scope':'source-path candidates; shared resources overlap categories; no guarantee of every runtime/default icon'}
+    return coverage
+
 def extract(tool, device, data, firmware, work, output):
     url=firmware['url']
     # Probe only on runner; reject ignored or redirected non-Apple ranges.
@@ -283,8 +330,10 @@ def extract(tool, device, data, firmware, work, output):
         if result.returncode: print('::warning::Partial catalog export: '+relative.as_posix())
     exported=require_images(icons)
     output.mkdir(); inventory={}
-    for g in GROUPS: inventory[g]=archive(raw/g,output/(g+'.zip'))
+    for g in sorted(counts): inventory[g]=archive(raw/g,output/(g+'.zip'))
     inventory['Icons']=archive(icons,output/'Icons.zip')
+    coverage=icon_bundles(raw,icons,output,inventory,reports)
+    (output/'coverage.json').write_text(json.dumps(coverage,indent=2)+'\n')
     metadata={'device':device,'model':data['name'],'ios':firmware['version'],'build':firmware['buildid'],
               'source_url':url,'source_metadata':'https://api.ipsw.me/','download_mode':'documented ipsw --remote --files --ranged; selected APFS resources only; full IPSW/image not downloaded or hashed',
               'ipsw_tool':IPSW_VERSION,'workflow_sha':os.environ['GITHUB_SHA'],
@@ -297,7 +346,7 @@ def extract(tool, device, data, firmware, work, output):
     tag=f"{device.replace(',','-')}-iOS-{firmware['version']}-{firmware['buildid']}-{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
     (work/'release.json').write_text(json.dumps({'title':title,'tag':tag}))
     partial=sum(r['exit_code']!=0 for r in reports)
-    notes=f"{title}\n\nUI resources, icons and allowlisted non-musical UI sounds.\n\nSource: {url}\n\nCatalog exports with nonzero exit: {partial}. Original catalogs preserved; see Icons.zip export logs/manifests and provenance.json for unsupported renditions. Framework executables not extracted from dyld cache. Apple assets remain subject to Apple's rights.\n\nRun: {metadata['run_url']}\n"
+    notes=f"{title}\n\nUI resources, icons and allowlisted non-musical UI sounds. Category ZIPs include originals and exports; see coverage.json for source bundles and incomplete runtime coverage.\n\nSource: {url}\n\nCatalog exports with nonzero exit: {partial}. Original catalogs preserved; see Icons.zip export logs/manifests and provenance.json for unsupported renditions. Framework executables not extracted from dyld cache. Apple assets remain subject to Apple's rights.\n\nRun: {metadata['run_url']}\n"
     (work/'release-notes.md').write_text(notes)
     (output/'SHA256SUMS').write_text(''.join(digest(p)+'  '+p.name+'\n' for p in sorted(files(output))))
 
