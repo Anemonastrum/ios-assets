@@ -307,12 +307,15 @@ def release(work,output):
     if not paths: raise ValueError('No release files')
     run('gh','release','create',tag,'--draft','--target',os.environ['GITHUB_SHA'],'--title',settings['title'],'--notes-file',work/'release-notes.md')
     run('gh','release','upload',tag,*paths)
-    current=json.loads(subprocess.check_output(['gh','api',f"repos/{os.environ['GITHUB_REPOSITORY']}/releases/tags/{tag}"]))
-    if not current['draft']: raise ValueError('Expected unpublished draft')
+    candidates=json.loads(subprocess.check_output(['gh','api',f"repos/{os.environ['GITHUB_REPOSITORY']}/releases?per_page=100"]))
+    matches=[r for r in candidates if r['tag_name']==tag and r['draft'] and r['target_commitish']==os.environ['GITHUB_SHA']]
+    if len(matches)!=1: raise ValueError('Expected exactly one unpublished draft for workflow SHA')
+    current=matches[0]
     assets=json.loads(subprocess.check_output(['gh','api',f"repos/{os.environ['GITHUB_REPOSITORY']}/releases/{current['id']}/assets?per_page=100"]))
     verify_assets(paths,assets)
-    run('gh','release','edit',tag,'--draft=false')
-    current=json.loads(subprocess.check_output(['gh','api',f"repos/{os.environ['GITHUB_REPOSITORY']}/releases/tags/{tag}"]))
+    endpoint=f"repos/{os.environ['GITHUB_REPOSITORY']}/releases/{current['id']}"
+    run('gh','api',endpoint,'--method','PATCH','-F','draft=false')
+    current=json.loads(subprocess.check_output(['gh','api',endpoint]))
     if current['draft'] or not current['published_at']: raise ValueError('Release not published')
     with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f: f.write('Release: '+current['html_url']+'\n')
 
