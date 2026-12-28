@@ -229,6 +229,27 @@ def ranged_resources(tool,device,firmware,work,raw,counts):
     collect(versions[0].parents[3],raw,counts)
     shutil.rmtree(directory)
 
+
+def decoder_catalog(source,target):
+    """Decoder-only copy; upstream rejects unused 0xffffffff BOM table slots."""
+    import struct
+    shutil.copyfile(source,target)
+    size=target.stat().st_size
+    with open(target,'r+b') as f:
+        header=f.read(32)
+        if len(header)!=32: raise ValueError('CAR header truncated')
+        magic,version,blocks,index,length,varoffset,varlength=struct.unpack('>8s6I',header)
+        if magic!=b'BOMStore' or length<4 or index+length>size: raise ValueError('CAR directory bounds invalid')
+        f.seek(index); count=struct.unpack('>I',f.read(4))[0]
+        if 4+count*8>length or length>16*1024**2: raise ValueError('CAR pointer bounds invalid')
+        changed=0
+        for n in range(count):
+            a,b=struct.unpack('>II',f.read(8))
+            if (a,b)==(0xffffffff,0xffffffff):
+                f.seek(-8,1); f.write(b'\0'*8); changed+=1
+            elif a+b>size: raise ValueError('CAR block bounds invalid')
+    return changed
+
 def extract(tool, device, data, firmware, work, output):
     url=firmware['url']
     # Probe only on runner; reject ignored or redirected non-Apple ranges.
@@ -253,19 +274,13 @@ def extract(tool, device, data, firmware, work, output):
         relative=catalog.relative_to(raw)
         folder=icons/relative.parent/(catalog.name+'.export'); folder.mkdir(parents=True)
         report=folder/'manifest.json'; log=folder/'export.log'
+        decode_input=work/'decode.car'
+        normalized=decoder_catalog(catalog,decode_input)
         with open(log,'w') as out:
-            result=subprocess.run([str(tool),'car',str(catalog),'--render','--apply-orientation','--output',str(folder),'--manifest',str(report)],stdout=out,stderr=subprocess.STDOUT,timeout=600)
-        reports.append({'catalog':relative.as_posix(),'exit_code':result.returncode})
-        if result.returncode:
-            import struct
-            with open(catalog,'rb') as f:
-                header=f.read(32)
-                magic,version,blocks,offset,length,vars_offset,vars_length=struct.unpack('>8s6I',header)
-                f.seek(offset); count=struct.unpack('>I',f.read(4))[0]
-                pointers=[struct.unpack('>II',f.read(8)) for _ in range(min(count,1000000))]
-            invalid=[(i,a,n) for i,(a,n) in enumerate(pointers) if a+n>catalog.stat().st_size]
-            print('::warning::Partial catalog export: '+relative.as_posix())
-            print('CAR diagnostics:',relative.as_posix(),'size',catalog.stat().st_size,'header',header.hex(),'invalid pointers',invalid[:5],flush=True)
+            result=subprocess.run([str(tool),'car',str(decode_input),'--render','--apply-orientation','--output',str(folder),'--manifest',str(report)],stdout=out,stderr=subprocess.STDOUT,timeout=600)
+        decode_input.unlink()
+        reports.append({'catalog':relative.as_posix(),'exit_code':result.returncode,'decoder_copy_unused_bom_slots_normalized':normalized})
+        if result.returncode: print('::warning::Partial catalog export: '+relative.as_posix())
     exported=require_images(icons)
     output.mkdir(); inventory={}
     for g in GROUPS: inventory[g]=archive(raw/g,output/(g+'.zip'))
