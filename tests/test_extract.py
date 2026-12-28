@@ -191,4 +191,22 @@ class RangedGuideChecks(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'version/build'):
                     self.m.ranged_resources('ipsw','iPhone12,5',dict(firmware,buildid='wrong'),work,raw,counts)
 
+
+class CatalogCompatibilityChecks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec=importlib.util.spec_from_file_location('extract', SOURCE)
+        cls.m=importlib.util.module_from_spec(spec); spec.loader.exec_module(cls.m)
+    def test_decoder_copy_normalizes_only_unused_bom_slots(self):
+        import struct
+        with tempfile.TemporaryDirectory() as tmp:
+            source=pathlib.Path(tmp)/'Assets.car'; target=pathlib.Path(tmp)/'decode.car'
+            original=struct.pack('>8s6I',b'BOMStore',1,2,32,20,52,4)+struct.pack('>I4I',2,0,0,0xffffffff,0xffffffff)+b'\0'*4
+            source.write_bytes(original)
+            self.assertEqual(self.m.decoder_catalog(source,target),1)
+            self.assertEqual(source.read_bytes(),original)
+            self.assertEqual(struct.unpack_from('>II',target.read_bytes(),44),(0,0))
+            damaged=bytearray(original); struct.pack_into('>II',damaged,44,0xfffffffe,4); source.write_bytes(damaged)
+            with self.assertRaisesRegex(ValueError,'bounds'): self.m.decoder_catalog(source,target)
+
 if __name__ == '__main__': unittest.main()
