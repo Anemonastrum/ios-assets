@@ -101,4 +101,47 @@ class PackagingChecks(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'disk'): self.m.check_space(100,99)
         self.m.check_space(100,101)
 
+
+class ReviewRegression(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec=importlib.util.spec_from_file_location('extract', SOURCE)
+        cls.m=importlib.util.module_from_spec(spec); spec.loader.exec_module(cls.m)
+
+    def test_unreadable_tree_raises_instead_of_silently_skipping(self):
+        from unittest.mock import patch
+        def denied(root, **kwargs):
+            if kwargs.get('onerror'): kwargs['onerror'](PermissionError('fixture denied'))
+            return iter([])
+        with patch.object(self.m.os,'walk',side_effect=denied):
+            with self.assertRaises(PermissionError): list(self.m.files(pathlib.Path('/fixture')))
+
+    def test_remote_image_inventory_uses_uncompressed_member_size(self):
+        import io,zipfile,re
+        from unittest.mock import patch
+        buf=io.BytesIO()
+        with zipfile.ZipFile(buf,'w',zipfile.ZIP_DEFLATED) as z: z.writestr('os.dmg',b'a'*100000)
+        content=buf.getvalue()
+        class Reply(io.BytesIO):
+            status=206
+            url='https://updates.cdn-apple.com/test.ipsw'
+        def respond(request, **kwargs):
+            value=request.get_header('Range')
+            start,end=map(int,re.fullmatch(r'bytes=(\d+)-(\d+)',value).groups())
+            end=min(end,len(content)-1)
+            r=Reply(content[start:end+1]); r.headers={'Content-Range':f'bytes {start}-{end}/{len(content)}'}
+            return r
+        with patch.object(self.m.urllib.request,'urlopen',side_effect=respond):
+            self.assertEqual(self.m.remote_image_sizes(Reply.url,['os.dmg']),{'os.dmg':100000})
+        with patch.object(self.m.urllib.request,'urlopen',side_effect=respond):
+            with self.assertRaisesRegex(ValueError,'missing'): self.m.remote_image_sizes(Reply.url,['missing.dmg'])
+
+    def test_capacity_gate_uses_real_stage_budget(self):
+        from unittest.mock import patch
+        from collections import namedtuple
+        usage=namedtuple('usage','total used free')
+        with patch.object(self.m.shutil,'disk_usage',return_value=usage(10000,9000,1000)):
+            with self.assertRaisesRegex(ValueError,'disk'): self.m.capacity(pathlib.Path('.'),1500,reserve=100)
+            self.m.capacity(pathlib.Path('.'),800,reserve=100)
+
 if __name__ == '__main__': unittest.main()
