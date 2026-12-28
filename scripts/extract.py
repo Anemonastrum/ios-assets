@@ -256,7 +256,16 @@ def extract(tool, device, data, firmware, work, output):
         with open(log,'w') as out:
             result=subprocess.run([str(tool),'car',str(catalog),'--render','--apply-orientation','--output',str(folder),'--manifest',str(report)],stdout=out,stderr=subprocess.STDOUT,timeout=600)
         reports.append({'catalog':relative.as_posix(),'exit_code':result.returncode})
-        if result.returncode: print('::warning::Partial catalog export: '+relative.as_posix())
+        if result.returncode:
+            import struct
+            with open(catalog,'rb') as f:
+                header=f.read(32)
+                magic,version,blocks,offset,length,vars_offset,vars_length=struct.unpack('>8s6I',header)
+                f.seek(offset); count=struct.unpack('>I',f.read(4))[0]
+                pointers=[struct.unpack('>II',f.read(8)) for _ in range(min(count,1000000))]
+            invalid=[(i,a,n) for i,(a,n) in enumerate(pointers) if a+n>catalog.stat().st_size]
+            print('::warning::Partial catalog export: '+relative.as_posix())
+            print('CAR diagnostics:',relative.as_posix(),'size',catalog.stat().st_size,'header',header.hex(),'invalid pointers',invalid[:5],flush=True)
     exported=require_images(icons)
     output.mkdir(); inventory={}
     for g in GROUPS: inventory[g]=archive(raw/g,output/(g+'.zip'))
