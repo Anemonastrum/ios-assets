@@ -144,4 +144,51 @@ class ReviewRegression(unittest.TestCase):
             with self.assertRaisesRegex(ValueError,'disk'): self.m.capacity(pathlib.Path('.'),1500,reserve=100)
             self.m.capacity(pathlib.Path('.'),800,reserve=100)
 
+
+class RangedGuideChecks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec=importlib.util.spec_from_file_location('extract', SOURCE)
+        cls.m=importlib.util.module_from_spec(spec); spec.loader.exec_module(cls.m)
+
+    def test_ranged_pattern_fetches_resources_not_music_or_executables(self):
+        import re
+        pattern=re.compile(self.m.ranged_pattern())
+        for path in ['/System/Library/CoreServices/SystemVersion.plist',
+                     '/System/Library/CoreServices/SpringBoard.app/Assets.car',
+                     '/Applications/Preferences.app/SettingsIcon.png',
+                     '/System/Library/PreferenceBundles/AccountSettings.bundle/Assets.car',
+                     '/System/Library/PrivateFrameworks/UIKitCore.framework/Artwork.bundle/Assets.car',
+                     '/System/Library/Audio/UISounds/lock.caf']:
+            self.assertIsNotNone(pattern.fullmatch(path),path)
+        for path in ['/System/Library/Audio/UISounds/ringtone.m4r',
+                     '/System/Library/Audio/UISounds/music.caf',
+                     '/System/Library/Audio/UISounds/lock_song.caf',
+                     '/Applications/Preferences.app/Preferences',
+                     '/Applications/Preferences.app/music.mp3']:
+            self.assertIsNone(pattern.fullmatch(path),path)
+
+    def test_ranged_guide_command_preserves_paths_and_validates_version(self):
+        import plistlib
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            work=pathlib.Path(tmp); raw=work/'resources'; raw.mkdir(); counts=dict.fromkeys(self.m.GROUPS,0)
+            def tool(*args,**kwargs):
+                values=list(map(str,args)); out=pathlib.Path(values[values.index('--output')+1])/'build'
+                self.assertIn('--remote',values); self.assertIn('--files',values); self.assertIn('--ranged',values)
+                self.assertNotIn('--lookup',values); self.assertNotIn('--flat',values)
+                for path in ['System/Library/CoreServices/SpringBoard.app/Assets.car','Applications/Preferences.app/Icon.png',
+                             'System/Library/Frameworks/UIKit.framework/Assets.car','System/Library/Audio/UISounds/lock.caf']:
+                    p=out/path; p.parent.mkdir(parents=True,exist_ok=True); p.write_bytes(b'resource')
+                p=out/'System/Library/CoreServices/SystemVersion.plist'; p.parent.mkdir(parents=True,exist_ok=True)
+                p.write_bytes(plistlib.dumps({'ProductVersion':'27.3','ProductBuildVersion':'24C69'}))
+            firmware={'url':'https://updates.cdn-apple.com/x.ipsw','version':'27.3','buildid':'24C69'}
+            with patch.object(self.m,'run',side_effect=tool):
+                self.m.ranged_resources('ipsw','iPhone12,5',firmware,work,raw,counts)
+            self.m.require_groups(counts)
+            self.assertTrue((raw/'SpringBoard/System/Library/CoreServices/SpringBoard.app/Assets.car').is_file())
+            with patch.object(self.m,'run',side_effect=tool):
+                with self.assertRaisesRegex(ValueError,'version/build'):
+                    self.m.ranged_resources('ipsw','iPhone12,5',dict(firmware,buildid='wrong'),work,raw,counts)
+
 if __name__ == '__main__': unittest.main()
