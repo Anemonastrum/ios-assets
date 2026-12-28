@@ -19,7 +19,7 @@ Extract iOS UI resources, icons and **non-musical UI sound effects** with GitHub
 - `provenance.json`: source, model/version/build, selected image hashes, tool version, workflow SHA, resource counts and catalog conversion status.
 - `SHA256SUMS`: release file hashes.
 
-Original `.car`, PNG, PDF and other supported UI resource files remain in component ZIPs. Partial/unsupported catalog conversions are explicitly reported; original catalogs retained. Empty exported images or missing resource groups block release. No promise every SF Symbol/vector rendition converts. No audio conversion or app rebuild.
+Original `.car`, PNG, PDF and other supported UI resource files remain unchanged in component ZIPs. For decoder compatibility, unused BOM pointer slots (`0xffffffff,0xffffffff`) are normalized only in a disposable catalog copy; original hashes and files remain intact. Partial/unsupported catalog conversions are explicitly reported; original catalogs retained. Empty exported images or missing resource groups block release. No promise every SF Symbol/vector rendition converts. No audio conversion or app rebuild.
 
 ## Limits and safety
 Extraction follows [blacktop/ipsw guide](https://blacktop.github.io/ipsw/docs/guides/extract/) using `--remote --files --ranged`. Supported AEA symmetric restore images use tool's built-in normal decryption with published keys. No key cracking, cryptanalysis or bypass. Unsupported layouts fail explicitly; no full-image fallback. Raw APFS/UDIF/GPT support depends on pinned tool.
