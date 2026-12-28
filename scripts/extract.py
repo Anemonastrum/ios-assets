@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Actions-only iOS resources; no encryption keys or firmware modification."""
+"""Actions-only iOS resources using documented ipsw ranged extraction."""
 import os
 import pathlib
 import re
@@ -204,6 +204,31 @@ def collect(root, output, counts):
         if digest(target)!=source_hash: raise ValueError('Copy hash mismatch')
         counts[g]+=1
 
+
+def ranged_pattern():
+    extensions='|'.join(re.escape(e[1:]) for e in sorted(RESOURCE_EXT))
+    ui=(r'Applications/Preferences[.]app/'
+        r'|System/Library/(?:CoreServices/SpringBoard[.]app|PreferenceBundles|PreferenceLoader|'
+        r'(?:PrivateFrameworks|Frameworks)/(?:UIKit|UIKitCore|UIKitServices|Preferences)[.]framework)/')
+    sounds='|'.join(re.escape(n) for n in sorted(SOUNDS))
+    return (r'^/(?:System/Library/CoreServices/SystemVersion[.]plist|(?:'+ui+r').*[.](?:'+extensions+r')'
+            r'|System/Library/Audio/UISounds/(?:[^/]+/)*(?:'+sounds+r')[.](?:caf|aif|aiff|wav))$')
+
+def ranged_resources(tool,device,firmware,work,raw,counts):
+    directory=work/'ranged-files'
+    if directory.exists(): shutil.rmtree(directory)
+    directory.mkdir()
+    capacity(work,512*1024**2)
+    run(tool,'extract','--remote','--files','--ranged','--device',device,
+        '--pattern',ranged_pattern(),'--output',directory,firmware['url'])
+    versions=list(directory.rglob('SystemVersion.plist'))
+    if len(versions)!=1: raise ValueError('Expected one extracted SystemVersion.plist')
+    with open(versions[0],'rb') as f: version=plistlib.load(f)
+    if version.get('ProductVersion')!=firmware['version'] or version.get('ProductBuildVersion')!=firmware['buildid']:
+        raise ValueError('Extracted filesystem version/build mismatch')
+    collect(versions[0].parents[3],raw,counts)
+    shutil.rmtree(directory)
+
 def extract(tool, device, data, firmware, work, output):
     url=firmware['url']
     # Probe only on runner; reject ignored or redirected non-Apple ranges.
@@ -218,33 +243,9 @@ def extract(tool, device, data, firmware, work, output):
     with open(manifests[0],'rb') as f: manifest=plistlib.load(f)
     if manifest.get('ProductVersion')!=firmware['version'] or manifest.get('ProductBuildVersion')!=firmware['buildid']:
         raise ValueError('BuildManifest version/build mismatch')
-    boards={b['boardconfig'].lower() for b in data.get('boards',[])}
-    if data.get('boardconfig'): boards.add(data['boardconfig'].lower())
-    images=image_paths(manifest,device,boards)
-    sizes=remote_image_sizes(url,images)
     counts=dict.fromkeys(GROUPS,0); provenance=[]
     raw=work/'resources'; raw.mkdir()
-    for index,image in enumerate(images):
-        if image.lower().endswith('.aea'): raise ValueError('Encrypted AEA filesystem unsupported; choose an unencrypted IPSW')
-        directory=work/f'image-{index}'; directory.mkdir()
-        try:
-            capacity(work,sizes[image])
-            run(tool,'extract','--remote','--pattern','^'+re.escape(image)+'$','--output',directory,url)
-            candidates=[p for p in files(directory) if p.name==pathlib.PurePosixPath(image).name]
-            if len(candidates)!=1: raise ValueError('Expected one extracted filesystem image: '+image)
-            dmg=candidates[0]; reject_encrypted(dmg)
-            info=plistlib.loads(subprocess.check_output(['hdiutil','imageinfo','-plist',str(dmg)]))
-            if info.get('Properties',{}).get('Encrypted') or info.get('Encrypted'): raise ValueError('Encrypted disk image unsupported')
-            provenance.append({'path':image,'size':dmg.stat().st_size,'sha256':digest(dmg)})
-            mount=work/f'mount-{index}'; mount.mkdir()
-            mounted=False
-            try:
-                run('hdiutil','attach','-readonly','-nobrowse','-noautoopen','-mountpoint',mount,dmg,stdin=subprocess.DEVNULL)
-                mounted=True; collect(mount,raw,counts)
-            finally:
-                if mounted: run('hdiutil','detach',mount)
-        finally:
-            shutil.rmtree(directory)
+    ranged_resources(tool,device,firmware,work,raw,counts)
     require_groups(counts)
     icons=work/'icons'; icons.mkdir(); reports=[]
     for catalog in sorted(raw.rglob('*.car')):
@@ -261,10 +262,10 @@ def extract(tool, device, data, firmware, work, output):
     for g in GROUPS: inventory[g]=archive(raw/g,output/(g+'.zip'))
     inventory['Icons']=archive(icons,output/'Icons.zip')
     metadata={'device':device,'model':data['name'],'ios':firmware['version'],'build':firmware['buildid'],
-              'source_url':url,'source_metadata':'https://api.ipsw.me/','download_mode':'selected ZIP members; full IPSW not downloaded or hashed',
+              'source_url':url,'source_metadata':'https://api.ipsw.me/','download_mode':'documented ipsw --remote --files --ranged; selected APFS resources only; full IPSW/image not downloaded or hashed',
               'ipsw_tool':IPSW_VERSION,'workflow_sha':os.environ['GITHUB_SHA'],
               'run_url':os.environ['GITHUB_SERVER_URL']+'/'+os.environ['GITHUB_REPOSITORY']+'/actions/runs/'+os.environ['GITHUB_RUN_ID'],
-              'images':provenance,'resource_counts':counts,'exported_images':exported,'catalog_exports':reports,
+              'images':provenance,'extraction_guide':'https://blacktop.github.io/ipsw/docs/guides/extract/','aea_handling':'ipsw built-in supported AEA extraction with published keys; no cryptanalysis','resource_counts':counts,'exported_images':exported,'catalog_exports':reports,
               'limitations':'Unsupported catalog renditions remain in original .car. No dyld executable extraction. No music/ringtones. Apple rights reserved.'}
     (output/'manifest.json').write_text(json.dumps(inventory,indent=2)+'\n')
     (output/'provenance.json').write_text(json.dumps(metadata,indent=2)+'\n')

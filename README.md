@@ -6,7 +6,7 @@ Extract iOS UI resources, icons and **non-musical UI sound effects** with GitHub
 1. Open [Extract iOS assets](../../actions/workflows/extract.yml), then **Run workflow**.
 2. Choose iPhone **model** and iOS **version**. Dropdowns are independent snapshots (2026-12-28); incompatible pairs fail before firmware download. `latest` resolves newest firmware available for selected model, not necessarily newest signed firmware. Versions come from representative device generations, not every beta/device-specific build.
 3. Start with **mode: validate**. It runs regression tests, resolves ipsw.me metadata, installs checksum-pinned `blacktop/ipsw` and checks CLI availability; it does not fetch firmware.
-4. Choose **mode: extract** to download selected ZIP members from Apple's firmware host, extract on a GitHub-hosted macOS runner and publish release.
+4. Choose **mode: extract** to read selected filesystem resources from Apple's firmware host using documented ranged extraction, extract on a GitHub-hosted macOS runner and publish release.
 5. Find outputs under [Releases](../../releases). Title contains model, identifier, iOS version and build. Repeated runs get distinct tags.
 
 ## Outputs
@@ -22,9 +22,10 @@ Extract iOS UI resources, icons and **non-musical UI sound effects** with GitHub
 Original `.car`, PNG, PDF and other supported UI resource files remain in component ZIPs. Partial/unsupported catalog conversions are explicitly reported; original catalogs retained. Empty exported images or missing resource groups block release. No promise every SF Symbol/vector rendition converts. No audio conversion or app rebuild.
 
 ## Limits and safety
-Only **unencrypted** filesystem images are supported. AEA and legacy encrypted images fail without key lookup/decryption; many recent iOS releases therefore cannot be processed. Try an unencrypted build (for example iOS 17.x on a compatible model), but compatibility remains unverified until a real extraction succeeds. Unsupported image layouts also fail explicitly.
+Extraction follows [blacktop/ipsw guide](https://blacktop.github.io/ipsw/docs/guides/extract/) using `--remote --files --ranged`. Supported AEA symmetric restore images use tool's built-in normal decryption with published keys. No key cracking, cryptanalysis or bypass. Unsupported layouts fail explicitly; no full-image fallback. Raw APFS/UDIF/GPT support depends on pinned tool.
 
-Mounted disk images use read-only mode; paths and symlinks constrained; copies hashed and ZIP CRCs checked. Remote ZIP inventory supplies actual uncompressed member size for disk gate. Capacity rechecked for every resource copy, catalog export (conservative estimate) and ZIP packaging; images processed one at a time. Export expansion cannot be known exactly before conversion; ENOSPC still fails run. GitHub runner storage/time may still limit large firmware. Only selected ZIP members downloaded; full IPSW checksum is not computed. Model/build checked against BuildManifest.
+Only UI resource extensions and explicit non-musical sound-effect filenames requested, not whole filesystem. File paths preserved, symlinks excluded, copies hashed, archives CRC-checked. Source model/build checked against BuildManifest and extracted SystemVersion.plist. Capacity checked during copying, catalog export and packaging; ranged tool output may still hit runner disk/time limits. Full IPSW/image checksum not computed. AEA accessed segments authenticated by tool; unread segments and external APFS seal not verified.
+
 
 Assets upload to a draft tied to workflow commit; names, sizes and GitHub-provided SHA-256 digests checked before publishing. Failed upload leaves unpublished draft. No user PAT is stored in repository, workflow secrets or runner. Release step uses ephemeral `GITHUB_TOKEN` only.
 
