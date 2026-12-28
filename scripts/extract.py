@@ -34,12 +34,14 @@ def group(path):
     return None
 
 def files(root):
+    import stat
+    def fail(error): raise error
     root=pathlib.Path(root)
-    for parent, dirs, names in os.walk(root, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if not (pathlib.Path(parent)/d).is_symlink())
+    for parent, dirs, names in os.walk(root, followlinks=False, onerror=fail):
+        dirs[:] = sorted(d for d in dirs if not stat.S_ISLNK((pathlib.Path(parent)/d).lstat().st_mode))
         for name in sorted(names):
             path=pathlib.Path(parent)/name
-            if path.is_file() and not path.is_symlink(): yield path
+            if stat.S_ISREG(path.lstat().st_mode): yield path
 
 def require_groups(counts):
     missing=[g for g in GROUPS if not counts.get(g)]
@@ -82,6 +84,50 @@ def get_json(url):
 def check_space(needed, available):
     if available < needed: raise ValueError(f'Insufficient runner disk: need {needed} bytes, have {available}')
 
+
+class HTTPRangeFile:
+    """Seekable metadata reader; never download whole firmware for ZIP inventory."""
+    def __init__(self,url):
+        self.url=url; self.position=0
+        request=urllib.request.Request(url,headers={'Range':'bytes=0-0'})
+        with urllib.request.urlopen(request,timeout=60) as r:
+            validate_url(r.url)
+            match=re.fullmatch(r'bytes 0-0/(\d+)',r.headers.get('Content-Range',''))
+            if r.status!=206 or not match or len(r.read(2))!=1: raise ValueError('Firmware endpoint requires exact HTTP ranges')
+            self.size=int(match.group(1))
+    def tell(self): return self.position
+    def seekable(self): return True
+    def seek(self,offset,whence=0):
+        self.position=offset if whence==0 else self.position+offset if whence==1 else self.size+offset
+        if self.position<0: raise ValueError('Negative range seek')
+        return self.position
+    def read(self,count=-1):
+        count=min(self.size-self.position,count if count>=0 else self.size-self.position)
+        if count<=0: return b''
+        if count>16*1024**2: raise ValueError('ZIP metadata request exceeds 16 MiB limit')
+        start=self.position; end=start+count-1
+        request=urllib.request.Request(self.url,headers={'Range':f'bytes={start}-{end}'})
+        with urllib.request.urlopen(request,timeout=60) as r:
+            validate_url(r.url)
+            if r.status!=206 or r.headers.get('Content-Range')!=f'bytes {start}-{end}/{self.size}': raise ValueError('Unexpected firmware HTTP range')
+            data=r.read(count+1)
+        if len(data)!=count: raise ValueError('Truncated or oversized firmware range')
+        self.position+=count
+        return data
+
+def remote_image_sizes(url,images):
+    with zipfile.ZipFile(HTTPRangeFile(url)) as z:
+        result={}
+        for name in images:
+            matches=[i for i in z.infolist() if i.filename==name]
+            if len(matches)!=1: raise ValueError('Remote ZIP member missing or duplicated: '+name)
+            if matches[0].flag_bits&1: raise ValueError('Encrypted ZIP member unsupported')
+            result[name]=matches[0].file_size
+        return result
+
+def capacity(root,additional,reserve=512*1024**2):
+    check_space(additional+reserve,shutil.disk_usage(root).free)
+
 def image_paths(manifest, device, boards):
     if device not in manifest.get('SupportedProductTypes',[]): raise ValueError('Device absent from BuildManifest')
     found=[]
@@ -97,6 +143,7 @@ def image_paths(manifest, device, boards):
     return found
 
 def archive(root, destination):
+    capacity(destination.parent,sum(p.stat().st_size+1024 for p in files(root)))
     rows=[]
     with zipfile.ZipFile(destination,'w',zipfile.ZIP_DEFLATED,compresslevel=6) as z:
         for p in files(root):
@@ -152,6 +199,7 @@ def collect(root, output, counts):
         if target.exists():
             if digest(target)!=source_hash: raise ValueError('Resource collision: '+relative)
             continue
+        capacity(output,p.stat().st_size)
         shutil.copyfile(p,target)
         if digest(target)!=source_hash: raise ValueError('Copy hash mismatch')
         counts[g]+=1
@@ -173,15 +221,14 @@ def extract(tool, device, data, firmware, work, output):
     boards={b['boardconfig'].lower() for b in data.get('boards',[])}
     if data.get('boardconfig'): boards.add(data['boardconfig'].lower())
     images=image_paths(manifest,device,boards)
+    sizes=remote_image_sizes(url,images)
     counts=dict.fromkeys(GROUPS,0); provenance=[]
     raw=work/'resources'; raw.mkdir()
     for index,image in enumerate(images):
         if image.lower().endswith('.aea'): raise ValueError('Encrypted AEA filesystem unsupported; choose an unencrypted IPSW')
         directory=work/f'image-{index}'; directory.mkdir()
         try:
-            # Snapshot of remote ZIP image sizes comes from the tool inventory.
-            # Conservative gate: compressed firmware size + resource/output reserve.
-            check_space(int(firmware['filesize'])+2*1024**3,shutil.disk_usage(work).free)
+            capacity(work,sizes[image])
             run(tool,'extract','--remote','--pattern','^'+re.escape(image)+'$','--output',directory,url)
             candidates=[p for p in files(directory) if p.name==pathlib.PurePosixPath(image).name]
             if len(candidates)!=1: raise ValueError('Expected one extracted filesystem image: '+image)
@@ -201,6 +248,7 @@ def extract(tool, device, data, firmware, work, output):
     require_groups(counts)
     icons=work/'icons'; icons.mkdir(); reports=[]
     for catalog in sorted(raw.rglob('*.car')):
+        capacity(work,catalog.stat().st_size*16)  # ponytail: export size unknown; conservative budget, fail on ENOSPC.
         relative=catalog.relative_to(raw)
         folder=icons/relative.parent/(catalog.name+'.export'); folder.mkdir(parents=True)
         report=folder/'manifest.json'; log=folder/'export.log'

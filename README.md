@@ -24,7 +24,7 @@ Original `.car`, PNG, PDF and other supported UI resource files remain in compon
 ## Limits and safety
 Only **unencrypted** filesystem images are supported. AEA and legacy encrypted images fail without key lookup/decryption; many recent iOS releases therefore cannot be processed. Try an unencrypted build (for example iOS 17.x on a compatible model), but compatibility remains unverified until a real extraction succeeds. Unsupported image layouts also fail explicitly.
 
-Mounted disk images use read-only mode; paths and symlinks constrained; copies hashed and ZIP CRCs checked. Measured disk capacity gate before every image download, images processed one at a time. GitHub runner storage/time may still limit large firmware. Only selected ZIP members downloaded; full IPSW checksum is not computed. Model/build checked against BuildManifest.
+Mounted disk images use read-only mode; paths and symlinks constrained; copies hashed and ZIP CRCs checked. Remote ZIP inventory supplies actual uncompressed member size for disk gate. Capacity rechecked for every resource copy, catalog export (conservative estimate) and ZIP packaging; images processed one at a time. Export expansion cannot be known exactly before conversion; ENOSPC still fails run. GitHub runner storage/time may still limit large firmware. Only selected ZIP members downloaded; full IPSW checksum is not computed. Model/build checked against BuildManifest.
 
 Assets upload to a draft tied to workflow commit; names, sizes and GitHub-provided SHA-256 digests checked before publishing. Failed upload leaves unpublished draft. No user PAT is stored in repository, workflow secrets or runner. Release step uses ephemeral `GITHUB_TOKEN` only.
 
