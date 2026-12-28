@@ -209,4 +209,31 @@ class CatalogCompatibilityChecks(unittest.TestCase):
             damaged=bytearray(original); struct.pack_into('>II',damaged,44,0xfffffffe,4); source.write_bytes(damaged)
             with self.assertRaisesRegex(ValueError,'bounds'): self.m.decoder_catalog(source,target)
 
+
+class ReleaseFlowChecks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec=importlib.util.spec_from_file_location('extract', SOURCE)
+        cls.m=importlib.util.module_from_spec(spec); spec.loader.exec_module(cls.m)
+    def test_draft_looked_up_by_id_and_publish_follows_verified_upload(self):
+        import os,json,hashlib
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            work=pathlib.Path(tmp); output=work/'release'; output.mkdir()
+            (output/'a.zip').write_bytes(b'zip'); (work/'release.json').write_text(json.dumps({'title':'test','tag':'test-tag'}))
+            (work/'release-notes.md').write_text('test')
+            summary=work/'summary'; calls=[]
+            draft={'id':123,'tag_name':'test-tag','draft':True,'target_commitish':'abc'}
+            assets=[{'name':'a.zip','size':3,'digest':'sha256:'+hashlib.sha256(b'zip').hexdigest(),'state':'uploaded'}]
+            def read(cmd,**kwargs):
+                endpoint=cmd[2]
+                if endpoint.endswith('/releases?per_page=100'): return json.dumps([draft]).encode()
+                if endpoint.endswith('/releases/123/assets?per_page=100'): return json.dumps(assets).encode()
+                if endpoint.endswith('/releases/123'): return json.dumps(dict(draft,draft=False,published_at='date',html_url='url')).encode()
+                self.fail('Unexpected endpoint: '+endpoint)
+            with patch.dict(os.environ,{'GITHUB_SHA':'abc','GITHUB_REPOSITORY':'o/r','GITHUB_STEP_SUMMARY':str(summary)}),patch.object(self.m,'run',side_effect=lambda *args,**kwargs:calls.append(tuple(map(str,args)))),patch.object(self.m.subprocess,'check_output',side_effect=read):
+                self.m.release(work,output)
+            self.assertEqual(calls[-1],('gh','api','repos/o/r/releases/123','--method','PATCH','-F','draft=false'))
+            self.assertEqual(summary.read_text(),'Release: url\n')
+
 if __name__ == '__main__': unittest.main()
