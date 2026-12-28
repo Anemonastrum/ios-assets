@@ -62,4 +62,43 @@ class Checks(unittest.TestCase):
             (pathlib.Path(tmp)/'icon.png').write_bytes(b'\x89PNG\r\n\x1a\n')
             self.assertEqual(self.m.require_images(pathlib.Path(tmp)), 1)
 
+
+class PackagingChecks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location('extract', SOURCE)
+        cls.m = importlib.util.module_from_spec(spec); spec.loader.exec_module(cls.m)
+
+    def test_manifest_selects_device_and_deduplicates_images(self):
+        identity={'Info':{'DeviceClass':'d73ap'},'Manifest':{'OS':{'Info':{'Path':'os.dmg'}},'Cryptex1,AppOS':{'Info':{'Path':'app.dmg'}}}}
+        manifest={'SupportedProductTypes':['iPhone15,2'],'BuildIdentities':[identity,identity]}
+        self.assertEqual(self.m.image_paths(manifest,'iPhone15,2',{'d73ap'}), ['os.dmg','app.dmg'])
+        with self.assertRaises(ValueError): self.m.image_paths(manifest,'iPhone99,9',{'d73ap'})
+        identity['Manifest']['OS']['Info']['Path']='../escape.dmg'
+        with self.assertRaises(ValueError): self.m.image_paths(manifest,'iPhone15,2',{'d73ap'})
+
+    def test_bundle_integrity_and_hashes(self):
+        import json, zipfile, hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            root=pathlib.Path(tmp)/'payload'; root.mkdir()
+            (root/'icon.png').write_bytes(b'icon')
+            out=pathlib.Path(tmp)/'bundle.zip'
+            rows=self.m.archive(root,out)
+            self.assertEqual(rows[0]['sha256'],hashlib.sha256(b'icon').hexdigest())
+            with zipfile.ZipFile(out) as z:
+                self.assertIsNone(z.testzip()); self.assertEqual(z.read('icon.png'),b'icon')
+
+    def test_partial_release_metadata_rejected(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            p=pathlib.Path(tmp)/'a.zip'; p.write_bytes(b'zip')
+            good={'name':'a.zip','size':3,'digest':'sha256:'+hashlib.sha256(b'zip').hexdigest(),'state':'uploaded'}
+            self.m.verify_assets([p],[good])
+            with self.assertRaises(ValueError): self.m.verify_assets([p],[])
+            with self.assertRaises(ValueError): self.m.verify_assets([p],[dict(good,size=2)])
+
+    def test_insufficient_disk_rejected(self):
+        with self.assertRaisesRegex(ValueError,'disk'): self.m.check_space(100,99)
+        self.m.check_space(100,101)
+
 if __name__ == '__main__': unittest.main()
