@@ -236,4 +236,51 @@ class ReleaseFlowChecks(unittest.TestCase):
             self.assertEqual(calls[-1],('gh','api','repos/o/r/releases/123','--method','PATCH','-F','draft=false'))
             self.assertEqual(summary.read_text(),'Release: url\n')
 
+
+class BroadIconChecks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec=importlib.util.spec_from_file_location('extract', SOURCE)
+        cls.m=importlib.util.module_from_spec(spec); spec.loader.exec_module(cls.m)
+    def test_scope_and_categories_cover_apps_settings_status_control_and_shared(self):
+        import re
+        pattern=re.compile(self.m.ranged_pattern())
+        cases={
+          'Applications/MobileSafari.app/Assets.car':('SystemAppIcons',),
+          'System/Applications/Camera.app/AppIcon.png':('SystemAppIcons',),
+          'System/Library/CoreServices/ManagedApp.app/Assets.car':('SystemAppIcons',),
+          'System/Library/PrivateFrameworks/PreferencesUI.framework/Assets.car':('SettingsIcons',),
+          'System/Library/PrivateFrameworks/SettingsFoundation.framework/Assets.car':('SettingsIcons',),
+          'System/Library/PreferenceBundles/WiFiSettings.bundle/Icon.png':('SettingsIcons',),
+          'System/Library/ControlCenter/Bundles/WiFiModule.bundle/Assets.car':('ControlCenterIcons',),
+          'System/Library/PrivateFrameworks/ControlCenterUIKit.framework/Assets.car':('ControlCenterIcons',),
+          'System/Library/PrivateFrameworks/StatusBarUI.framework/Assets.car':('StatusBarIcons',),
+          'System/Library/CoreServices/SpringBoard.app/Assets.car':('StatusBarIcons','ControlCenterIcons'),
+          'System/Library/CoreServices/CoreGlyphs.bundle/Assets.car':('SharedIcons',),
+          'System/Library/PrivateFrameworks/SFSymbols.framework/Symbols.symbols':('SharedIcons',),
+        }
+        for path,wanted in cases.items():
+            with self.subTest(path=path):
+                self.assertIsNotNone(pattern.fullmatch('/'+path))
+                self.assertIsNotNone(self.m.group(path))
+                self.assertTrue(set(wanted)<=set(self.m.icon_categories(path)))
+        for path in ['/Applications/Music.app/song.m4a','/Applications/Music.app/tune.caf','/System/Library/Audio/UISounds/ringtone.caf','/Applications/Camera.app/Camera']:
+            self.assertIsNone(pattern.fullmatch(path))
+    def test_icon_bundle_contains_original_and_exports_with_coverage(self):
+        import json,zipfile
+        with tempfile.TemporaryDirectory() as tmp:
+            work=pathlib.Path(tmp); raw=work/'raw'; icons=work/'icons'; out=work/'out'
+            raw.mkdir(); icons.mkdir(); out.mkdir()
+            path='SystemApps/Applications/Camera.app/Assets.car'
+            original=raw/path; original.parent.mkdir(parents=True); original.write_bytes(b'original')
+            rendered=icons/(path+'.export')/'icon.png'; rendered.parent.mkdir(parents=True); rendered.write_bytes(b'image')
+            inventory={}; report=self.m.icon_bundles(raw,icons,out,inventory,[{'catalog':path,'exit_code':0}])
+            self.assertEqual(report['SystemAppIcons']['original_files'],1)
+            self.assertEqual(report['SystemAppIcons']['exported_images'],1)
+            self.assertIn('Camera.app',str(report['SystemAppIcons']['bundles']))
+            self.assertFalse(report['SettingsIcons']['complete'])
+            with zipfile.ZipFile(out/'SystemAppIcons.zip') as z:
+                self.assertEqual(z.read('originals/'+path),b'original')
+                self.assertEqual(z.read('exports/'+path+'.export/icon.png'),b'image')
+
 if __name__ == '__main__': unittest.main()
